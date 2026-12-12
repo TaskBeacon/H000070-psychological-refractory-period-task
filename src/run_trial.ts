@@ -1,2 +1,52 @@
-import{set_trial_context,type StimBank,type TaskSettings,type TrialBuilder,type TrialSnapshot}from"psyflow-web";import type{Plan}from"./utils";type S=TaskSettings&Record<string,unknown>;const num=(s:S,k:string,d:number)=>Number.isFinite(Number(s[k]))?Number(s[k]):d;function tm(s:S){const t=s.triggers as Record<string,unknown>;return((t?.map&&typeof t.map==="object")?t.map:t)as Record<string,number>}const response=(x:TrialSnapshot,l:string)=>{const v=x.units[l]?.response;return typeof v==="string"&&v?v:null};const rt=(x:TrialSnapshot,l:string)=>typeof x.units[l]?.rt==="number"?Number(x.units[l].rt):null;
-export function runTrial(t:TrialBuilder,p:Plan,o:{settings:S;stimBank:StimBank}){const{s,b}={s:o.settings,b:o.stimBank},g=tm(s),fd=num(s,"fixation_duration",.5),rw=num(s,"response_window",2),itiD=num(s,"iti_duration",.5);Object.entries({...p,phase:"dual_response"}).forEach(([k,v])=>t.setTrialState(k,v));const ctx=(u:any,phase:string,d:any,keys:string[],stim:string)=>set_trial_context(u,{trial_id:t.trial_id,phase,deadline_s:typeof d==="number"?d:null,valid_keys:keys,block_id:t.block_id,condition_id:p.condition_id,task_factors:{...p,stage:phase},stim_id:stim});const f=t.unit("fixation").addStim(b.get("fixation"));ctx(f,"fixation",fd,[],"fixation");f.show({duration:fd,onset_trigger:g.fixation});const s1=t.unit("s1_soa").addStim(b.get("fixation"),b.get(`tone_${p.tone}`));ctx(s1,"task1_response",p.soa,["f","j"],`tone_${p.tone}`);s1.captureResponse({keys:["f","j"],duration:p.soa,onset_trigger:g[`tone_${p.tone}`],response_trigger:{f:g.response_f,j:g.response_j},terminate_on_response:false});const early=t.unit("task2_response").addStim(b.rebuild("letter",{text:p.letter})).when(x=>response(x,"s1_soa")!=null);ctx(early,"task2_response",rw,["k","l"],`letter_${p.letter.toLowerCase()}`);early.captureResponse({keys:["k","l"],correct_keys:[p.task2_correct_key],duration:rw,onset_trigger:g[`letter_${p.letter.toLowerCase()}`],response_trigger:{k:g.response_k,l:g.response_l},timeout_trigger:g.timeout});const late=t.unit("late_task1_response").addStim(b.rebuild("letter",{text:p.letter})).when(x=>response(x,"s1_soa")==null);ctx(late,"late_task1_response",rw,["f","j"],`letter_${p.letter.toLowerCase()}`);late.captureResponse({keys:["f","j"],correct_keys:[p.task1_correct_key],duration:rw,onset_trigger:g[`letter_${p.letter.toLowerCase()}`],response_trigger:{f:g.response_f,j:g.response_j},timeout_trigger:g.timeout});const remaining=(x:TrialSnapshot)=>Math.max(.01,rw-(rt(x,"late_task1_response")??rw));const late2=t.unit("late_task2_response").addStim(b.rebuild("letter",{text:p.letter})).when(x=>response(x,"s1_soa")==null);ctx(late2,"task2_response",remaining,["k","l"],`letter_${p.letter.toLowerCase()}`);late2.captureResponse({keys:["k","l"],correct_keys:[p.task2_correct_key],duration:remaining,response_trigger:{k:g.response_k,l:g.response_l},timeout_trigger:g.timeout});const iti=t.unit("iti").addStim(b.get("fixation"));ctx(iti,"iti",itiD,[],"fixation");iti.show({duration:itiD,onset_trigger:g.iti});t.finalize((x,_r,h)=>{const earlyR1=response(x,"s1_soa"),r1=earlyR1??response(x,"late_task1_response"),r2=earlyR1?response(x,"task2_response"):response(x,"late_task2_response"),r1rt=earlyR1?rt(x,"s1_soa"):(rt(x,"late_task1_response")==null?null:p.soa+rt(x,"late_task1_response")!),r2rt=earlyR1?rt(x,"task2_response"):(rt(x,"late_task2_response")==null?null:(rt(x,"late_task1_response")??rw)+rt(x,"late_task2_response")!);h.setTrialState("task1_response",r1??"");h.setTrialState("task1_rt",r1rt);h.setTrialState("task1_correct",r1===p.task1_correct_key);h.setTrialState("task2_response",r2??"");h.setTrialState("task2_rt",r2rt);h.setTrialState("task2_correct",r2===p.task2_correct_key);h.setTrialState("response_order",r1&&r2?"R1-R2":"incomplete");h.setTrialState("outcome",r1&&r2?"complete":"timeout")});return t}export{runTrial as run_trial};export default runTrial;
+import {set_trial_context, type StimBank, type TaskSettings, type TrialBuilder} from "psyflow-web";
+import {score, type Plan} from "./utils";
+
+type Settings = TaskSettings & Record<string,unknown>;
+
+function events(unit: Record<string, unknown>): [string,number][] {
+  const times = unit.response_times as number[];
+  return (unit.responses as string[]).map((key,i) => [key,times[i]]);
+}
+
+export function runTrial(t: TrialBuilder, p: Plan, opts: {settings: Settings; stimBank: StimBank}) {
+  const {settings:s, stimBank:b} = opts;
+  const triggers = s.triggers as Record<string,unknown>;
+  const g = (triggers.map ?? triggers) as Record<string,number>;
+  const demo = s.preview_mode === "demo";
+  const fd = Number(demo ? s.demo_fixation_duration : s.fixation_duration);
+  const rw = Number(demo ? s.demo_response_window : s.response_window);
+  const itiD = Number(demo ? s.demo_iti_duration : s.iti_duration);
+  const state = {...p, phase:"dual_response", subject_id:s.subject_id, run_mode:demo ? "demo":"human",
+    schedule_seed:Number(s.plan_seed) + (p.is_practice ? 0:1), block_idx:p.is_practice ? 0:1};
+  Object.entries(state).forEach(([k,v]) => t.setTrialState(k,v));
+  function stage(label: string, phase: string, duration: number, keys: string[], stim: string) {
+    const u = t.unit(label);
+    set_trial_context(u,{trial_id:t.trial_id,phase,deadline_s:duration,valid_keys:keys,block_id:t.block_id,
+      condition_id:p.condition_id,task_factors:{...p,stage:phase},stim_id:stim});
+    return u;
+  }
+  stage("fixation","fixation",fd,[],"fixation").addStim(b.get("fixation"))
+    .show({duration:fd,onset_trigger:g.fixation});
+  const tone = "tone_" + p.tone;
+  stage("s1_soa","task1_response",p.soa,["f","j"],tone).addStim(b.get("fixation"),b.get(tone))
+    .captureResponse({keys:["f","j"],duration:p.soa,onset_trigger:g[tone],
+      response_trigger:{f:g.response_f,j:g.response_j},count_responses:true,terminate_on_response:false});
+  const letter = "letter_" + p.letter.toLowerCase();
+  const keys = ["f","j","k","l"];
+  stage("dual_response","dual_response",rw,keys,letter).addStim(b.rebuild("letter",{text:p.letter}))
+    .captureResponse({keys,duration:rw,onset_trigger:g[letter],count_responses:true,
+      response_trigger:{f:g.response_f,j:g.response_j,k:g.response_k,l:g.response_l},
+      timeout_trigger:g.timeout,terminate_on_response:false});
+  stage("iti","iti",itiD,[],"fixation").addStim(b.get("fixation"))
+    .show({duration:itiD,onset_trigger:g.iti});
+  t.finalize(({units},_runtime,h) => {
+    const early = units.s1_soa, joint = units.dual_response;
+    const gap = Number(joint.onset_time_global) - Number(early.onset_time_global);
+    const result = score(p,events(early),events(joint),gap,rw);
+    Object.entries(result).forEach(([k,v])=>h.setTrialState(k,v));
+  });
+  return t;
+}
+
+export {runTrial as run_trial};
+export default runTrial;

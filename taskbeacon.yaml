@@ -5,7 +5,7 @@ acquisition: behavior
 variant: html
 cognitive_domain: [dual-task, attention, response-selection]
 maturity: draft
-version: {release_tag: v0.1.0}
+version: {release_tag: v0.2.0}
 contracts: {taps: v0.2.0}
 runtime: {profile: web}
 evidence: [https://doi.org/10.1037/0033-2909.116.2.220, https://doi.org/10.1146/annurev.psych.52.1.629]
